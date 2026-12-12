@@ -1,0 +1,8 @@
+anthropic
+edge-tts
+moviepy==1.0.3
+imageio-ffmpeg
+Pillow<10
+numpy
+requests
+pytrends
