@@ -32,6 +32,33 @@ def get_trends():
             print("youtube failed:", e)
     return out
 
+def gemini_text(prompt):
+    """Free Google Gemini API. Auto-picks an available Flash model, tries several if one fails."""
+    key = os.environ["GEMINI_API_KEY"]
+    base = "https://generativelanguage.googleapis.com/v1beta"
+    names = []
+    try:
+        ms = requests.get(f"{base}/models", params={"key": key, "pageSize": 200}, timeout=30).json().get("models", [])
+        for m in ms:
+            n = m["name"].split("/")[-1]
+            if "generateContent" in m.get("supportedGenerationMethods", []) and "flash" in n \
+               and not any(x in n for x in ("image", "tts", "live", "audio", "embed", "robotics", "computer", "exp")):
+                names.append(n)
+    except Exception as e:
+        print("model list failed:", e)
+    names = sorted(set(names), reverse=True)[:6] or ["gemini-2.5-flash"]
+    for n in names:
+        r = requests.post(f"{base}/models/{n}:generateContent", params={"key": key}, timeout=180, json={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 8192}})
+        if r.status_code == 200:
+            try:
+                return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            except Exception:
+                continue
+        print("gemini", n, r.status_code, r.text[:200])
+    raise RuntimeError("Gemini failed on all models")
+
 def write_scripts(trends, n=5):
     prompt = f"""Aaj ki date {datetime.date.today()}. Trending in India right now (Google Trends + YouTube): {trends}.
 Page niche: {NICHE}.
@@ -42,14 +69,40 @@ Return ONLY a JSON array of {n} objects:
  "lines":[{{"sub":"short Hinglish line in Roman script (max 8 words)","voice":"same line in Devanagari Hindi for TTS"}}],
  "caption":"Hinglish caption","hashtags":"10 hashtags"}}
 8-10 lines each. Casual Hinglish. Do not make false claims or fake income promises."""
-    r = Anthropic().messages.create(model=MODEL, max_tokens=8000,
-                                    messages=[{"role": "user", "content": prompt}])
-    return json.loads(re.sub(r"```json|```", "", r.content[0].text).strip())
+    if os.getenv("GEMINI_API_KEY"):
+        txt = gemini_text(prompt)
+    else:
+        r = Anthropic().messages.create(model=MODEL, max_tokens=8000,
+                                        messages=[{"role": "user", "content": prompt}])
+        txt = r.content[0].text
+    return json.loads(re.sub(r"```json|```", "", txt).strip())
 
 async def tts(text, path):
     await edge_tts.Communicate(text, VOICE, rate="+8%").save(path)
 
+def pixabay_clips(query, n):
+    key = os.environ["PIXABAY_API_KEY"]
+    hits = []
+    for q in (query, "lifestyle"):
+        r = requests.get("https://pixabay.com/api/videos/", timeout=30,
+            params={"key": key, "q": q, "per_page": 30, "safesearch": "true"}).json()
+        hits = r.get("hits", [])
+        if hits: break
+    def best(v):
+        vs = v["videos"]
+        return vs.get("large") if vs.get("large", {}).get("url") else (vs.get("medium") or vs.get("small"))
+    portrait = [v for v in hits if best(v)["height"] > best(v)["width"]]
+    pool = portrait if len(portrait) >= 3 else hits
+    paths = []
+    for i, v in enumerate(random.sample(pool, min(n, len(pool)))):
+        p = f"{OUT}/stock_{query.replace(' ','_')}_{i}.mp4"
+        open(p, "wb").write(requests.get(best(v)["url"], timeout=120).content)
+        paths.append(p)
+    return paths
+
 def pexels_clips(query, n):
+    if os.getenv("PIXABAY_API_KEY"):
+        return pixabay_clips(query, n)
     r = requests.get("https://api.pexels.com/videos/search", timeout=30,
         headers={"Authorization": os.environ["PEXELS_API_KEY"]},
         params={"query": query, "orientation": "portrait", "per_page": 15}).json()
