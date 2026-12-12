@@ -3,7 +3,7 @@ import os, json, re, asyncio, random, subprocess, time, datetime, textwrap
 import requests, edge_tts, numpy as np
 from anthropic import Anthropic
 from PIL import Image, ImageDraw, ImageFont
-from moviepy.editor import (VideoFileClip, AudioFileClip, ImageClip,
+from moviepy.editor import (VideoClip, VideoFileClip, AudioFileClip, ImageClip,
                             CompositeVideoClip, concatenate_videoclips, vfx)
 
 NICHE = os.getenv("NICHE", "money saving tips, online shopping deals, side income ideas")
@@ -103,6 +103,8 @@ def pixabay_clips(query, n):
 def pexels_clips(query, n):
     if os.getenv("PIXABAY_API_KEY"):
         return pixabay_clips(query, n)
+    if not os.getenv("PEXELS_API_KEY"):
+        return []          # no stock-video key -> text-on-gradient reels
     r = requests.get("https://api.pexels.com/videos/search", timeout=30,
         headers={"Authorization": os.environ["PEXELS_API_KEY"]},
         params={"query": query, "orientation": "portrait", "per_page": 15}).json()
@@ -115,14 +117,27 @@ def pexels_clips(query, n):
         paths.append(p)
     return paths
 
-def sub_clip(text, dur):
+def sub_clip(text, dur, y_pos=1150):
     img = Image.new("RGBA", (W, 400), (0, 0, 0, 0))
     d = ImageDraw.Draw(img); font = ImageFont.truetype(FONT, 78); y = 0
     for ln in textwrap.wrap(text.upper(), 18):
         w = d.textlength(ln, font=font)
         d.text(((W - w) / 2, y), ln, font=font, fill="white", stroke_width=6, stroke_fill="black")
         y += 95
-    return ImageClip(np.array(img)).set_duration(dur).set_position(("center", 1150))
+    return ImageClip(np.array(img)).set_duration(dur).set_position(("center", y_pos))
+
+PALETTES = [((255, 94, 98), (255, 195, 113)), ((67, 206, 162), (24, 90, 157)),
+            ((142, 45, 226), (74, 0, 224)), ((17, 153, 142), (56, 239, 125)),
+            ((252, 70, 107), (63, 94, 251)), ((247, 151, 30), (255, 210, 0))]
+
+def gradient_bg(d, pal):
+    c1, c2 = np.array(pal[0], float), np.array(pal[1], float)
+    yy = np.linspace(0, 1, H)[:, None]
+    def frame(t):
+        k = np.clip(yy * 0.7 + (0.5 + 0.5 * np.sin(t * 0.8 + yy * 3)) * 0.3, 0, 1)
+        arr = c1 * (1 - k[..., None]) + c2 * k[..., None]
+        return np.broadcast_to(arr, (H, W, 3)).astype("uint8")
+    return VideoClip(frame, duration=d)
 
 def build(script, tag):
     stock = pexels_clips(script["search_query"], 5)
@@ -130,10 +145,15 @@ def build(script, tag):
     for i, ln in enumerate(script["lines"]):
         mp3 = f"{OUT}/{tag}_v{i}.mp3"; asyncio.run(tts(ln["voice"], mp3))
         a = AudioFileClip(mp3); d = a.duration + 0.15
-        c = VideoFileClip(stock[i % len(stock)]).without_audio()
-        c = c.resize(max(W / c.w, H / c.h))
-        c = c.crop(x_center=c.w / 2, y_center=c.h / 2, width=W, height=H).fx(vfx.loop, duration=d)
-        segs.append(CompositeVideoClip([c, sub_clip(ln["sub"], d)], size=(W, H)).set_duration(d).set_audio(a))
+        if stock:
+            c = VideoFileClip(stock[i % len(stock)]).without_audio()
+            c = c.resize(max(W / c.w, H / c.h))
+            c = c.crop(x_center=c.w / 2, y_center=c.h / 2, width=W, height=H).fx(vfx.loop, duration=d)
+            ypos = 1150
+        else:
+            c = gradient_bg(d, PALETTES[sum(map(ord, tag)) % len(PALETTES)])
+            ypos = 780
+        segs.append(CompositeVideoClip([c, sub_clip(ln["sub"], d, ypos)], size=(W, H)).set_duration(d).set_audio(a))
     path = f"{OUT}/reel_{tag}.mp4"
     concatenate_videoclips(segs, method="compose").write_videofile(
         path, fps=30, codec="libx264", audio_codec="aac", bitrate="3500k", preset="veryfast", logger=None)
