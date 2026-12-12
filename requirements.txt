@@ -3,6 +3,6 @@ edge-tts
 moviepy==1.0.3
 imageio-ffmpeg
 Pillow<10
-numpy
+numpy<2
 requests
 pytrends
