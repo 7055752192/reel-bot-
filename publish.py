@@ -4,7 +4,7 @@ import os, json, time, requests
 TG, CHAT = os.environ["TELEGRAM_BOT_TOKEN"], int(os.environ["TELEGRAM_CHAT_ID"])
 IG_ID, IG_TOKEN = os.environ["IG_USER_ID"], os.environ["IG_ACCESS_TOKEN"]
 API = f"https://api.telegram.org/bot{TG}"
-G = os.getenv("IG_API_BASE", "https://graph.facebook.com")
+G = os.getenv("IG_API_BASE", "https://graph.facebook.com/v21.0")
 AUTO = os.getenv("AUTO_POST", "1") == "1"   # 0 kar do to sirf Approve button se post hogi
 POSTS_PER_DAY = 4
 GAP = 24 * 3600 // POSTS_PER_DAY             # 4 reels roz = har 6 ghante mein 1
@@ -39,7 +39,7 @@ def container_status(cid):
 def post_instagram(url, caption):
     # 1) container banao
     r = requests.post(f"{G}/{IG_ID}/media", data={"media_type": "REELS", "video_url": url,
-        "caption": caption, "share_to_feed": "true", "access_token": IG_TOKEN}, timeout=60).json()
+        "caption": caption, "access_token": IG_TOKEN}, timeout=60).json()
     if "id" not in r:
         raise RuntimeError("create fail: " + str(r)[:300])
     cid = r["id"]
@@ -57,6 +57,7 @@ def post_instagram(url, caption):
         raise RuntimeError("IG processing timeout: " + str(st)[:300])
 
     # 3) publish (4 koshish)
+    time.sleep(30)   # FINISHED ke baad thoda ruko
     last = None
     for attempt in range(4):
         p = requests.post(f"{G}/{IG_ID}/media_publish",
