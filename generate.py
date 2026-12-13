@@ -1,34 +1,25 @@
-name: Generate daily reels
-on:
-  schedule:
-    - cron: "30 0 * * *"      # 6:00 AM IST daily
-  workflow_dispatch:
-permissions:
-  contents: write
-concurrency: { group: reels, cancel-in-progress: false }
-jobs:
-  generate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
-      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core ffmpeg
-      - run: pip install -r requirements.txt
-      - run: python generate.py
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NICHE: "dark stories: creepy facts, unsolved mysteries, haunted places, true crime in India and the world"
-      - run: |
-          git config user.name bot && git config user.email bot@users.noreply.github.com
-          git add pending.json && git commit -m "pending reels" || true
-          git pull --rebase -X theirs origin main || true
-          git push || true
+"""Daily: research trends, make 5 reels, send each to Telegram for Approve/Reject."""
+import os, json, datetime, requests
+from reel_bot import get_trends, write_scripts, build, host_public
+
+TG, CHAT = os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"]
+API = f"https://api.telegram.org/bot{TG}"
+pending = json.load(open("pending.json")) if os.path.exists("pending.json") else {}
+
+today = datetime.date.today().strftime("%m%d")
+requests.post(f"{API}/sendMessage", data={"chat_id": CHAT, "text": "🔎 Trends research ho gayi, aaj ki 5 reels ban rahi hain..."})
+for i, s in enumerate(write_scripts(get_trends(), 5)):
+    try:
+        rid = f"{today}{i}"
+        path = build(s, rid); url = host_public(path)
+        caption = f"{s['caption']}\n\n{s['hashtags']}"
+        pending[rid] = {"url": url, "caption": caption, "status": "pending"}
+        kb = {"inline_keyboard": [[{"text": "✅ Approve", "callback_data": f"ok:{rid}"},
+                                   {"text": "❌ Reject",  "callback_data": f"no:{rid}"}]]}
+        with open(path, "rb") as f:
+            requests.post(f"{API}/sendVideo", files={"video": f}, timeout=300, data={
+                "chat_id": CHAT, "caption": f"Reel {i+1}: {s['topic']}\n\n{caption}"[:1000],
+                "reply_markup": json.dumps(kb), "supports_streaming": "true"})
+    except Exception as e:
+        print("reel failed:", i, e)
+json.dump(pending, open("pending.json", "w"), indent=1)
