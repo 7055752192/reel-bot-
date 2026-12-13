@@ -3,7 +3,8 @@ import os, json, time, requests
 
 TG, CHAT = os.environ["TELEGRAM_BOT_TOKEN"], int(os.environ["TELEGRAM_CHAT_ID"])
 IG_ID, IG_TOKEN = os.environ["IG_USER_ID"], os.environ["IG_ACCESS_TOKEN"]
-API, G = f"https://api.telegram.org/bot{TG}", "https://graph.facebook.com/v21.0"
+API = f"https://api.telegram.org/bot{TG}"
+G = os.getenv("IG_API_BASE", "https://graph.facebook.com")   # unversioned = app default; works with system-user (Facebook/Unified login) tokens
 load = lambda p, d: json.load(open(p)) if os.path.exists(p) else d
 pending, state = load("pending.json", {}), load("state.json", {"offset": 0})
 
@@ -12,11 +13,13 @@ def say(t): requests.post(f"{API}/sendMessage", data={"chat_id": CHAT, "text": t
 def post_instagram(url, caption):
     r = requests.post(f"{G}/{IG_ID}/media", data={"media_type": "REELS", "video_url": url,
         "caption": caption, "share_to_feed": "true", "access_token": IG_TOKEN}).json()
+    if "id" not in r:
+        raise RuntimeError(str(r)[:300])
     cid = r["id"]
     for _ in range(40):
         st = requests.get(f"{G}/{cid}", params={"fields": "status_code", "access_token": IG_TOKEN}).json()
         if st.get("status_code") == "FINISHED": break
-        if st.get("status_code") == "ERROR": raise RuntimeError("IG processing error")
+        if st.get("status_code") == "ERROR": raise RuntimeError("IG processing error: " + str(st)[:200])
         time.sleep(15)
     return requests.post(f"{G}/{IG_ID}/media_publish", data={"creation_id": cid, "access_token": IG_TOKEN}).json()
 
