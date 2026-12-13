@@ -14,14 +14,19 @@ def post_instagram(url, caption):
     r = requests.post(f"{G}/{IG_ID}/media", data={"media_type": "REELS", "video_url": url,
         "caption": caption, "share_to_feed": "true", "access_token": IG_TOKEN}).json()
     if "id" not in r:
-        raise RuntimeError(str(r)[:300])
+        raise RuntimeError("create fail: " + str(r)[:300])
     cid = r["id"]
     for _ in range(40):
         st = requests.get(f"{G}/{cid}", params={"fields": "status_code", "access_token": IG_TOKEN}).json()
         if st.get("status_code") == "FINISHED": break
         if st.get("status_code") == "ERROR": raise RuntimeError("IG processing error: " + str(st)[:200])
         time.sleep(15)
-    return requests.post(f"{G}/{IG_ID}/media_publish", data={"creation_id": cid, "access_token": IG_TOKEN}).json()
+    else:
+        raise RuntimeError("IG processing timeout: " + str(st)[:200])
+    p = requests.post(f"{G}/{IG_ID}/media_publish", data={"creation_id": cid, "access_token": IG_TOKEN}).json()
+    if "id" not in p:
+        raise RuntimeError("publish fail: " + str(p)[:300])
+    return p
 
 for u in requests.get(f"{API}/getUpdates", params={"offset": state["offset"]}).json().get("result", []):
     state["offset"] = u["update_id"] + 1
