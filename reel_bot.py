@@ -1,18 +1,37 @@
-"""Library: trends -> Hinglish scripts -> voice -> AI visuals (no key) -> subtitles -> hosted mp4."""
-import os, json, re, asyncio, random, subprocess, time, datetime, textwrap, urllib.parse, math
+"""Library: trends -> Hinglish explainer script (with card specs) -> voice -> motion-graphic cards -> mp4.
+Style: dark background + gold accent, big condensed numbers, animated bars/tags (drawn in code, no stock/API keys)."""
+import os, json, re, asyncio, random, subprocess, datetime, textwrap, math
 import requests, edge_tts, numpy as np
 from anthropic import Anthropic
 from PIL import Image, ImageDraw, ImageFont
-from moviepy.editor import (VideoClip, VideoFileClip, AudioFileClip, AudioClip, ImageClip,
-                            CompositeVideoClip, CompositeAudioClip, concatenate_videoclips, vfx)
+from moviepy.editor import (VideoClip, AudioFileClip, AudioClip, ImageClip, CompositeVideoClip,
+                            CompositeAudioClip, concatenate_videoclips, vfx)
 
-NICHE = os.getenv("NICHE", "money saving tips, online shopping deals, side income ideas")
+NICHE = os.getenv("NICHE", "money & economy explainers: rupee, dollar, gold, oil, inflation, banking, saving and investing basics")
 MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 VOICE = os.getenv("VOICE", "hi-IN-SwaraNeural")   # male: hi-IN-MadhurNeural
 REPO  = os.getenv("GITHUB_REPOSITORY", "")
-W, H = 1080, 1920
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+FPS   = 24
+W, H  = 1080, 1920
 OUT = "out"; os.makedirs(OUT, exist_ok=True)
+GOLD = (232, 184, 75); CREAM = (236, 228, 208); MUTED = (150, 140, 120); DARK = (14, 14, 16)
+
+# ---------------------------------------------------------------- fonts
+F_SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+F_BIG = os.path.join(OUT, "Anton-Regular.ttf")
+if not os.path.exists(F_BIG):
+    try:
+        r = requests.get("https://raw.githubusercontent.com/google/fonts/main/ofl/anton/Anton-Regular.ttf", timeout=60)
+        if r.status_code == 200 and len(r.content) > 50000:
+            open(F_BIG, "wb").write(r.content)
+    except Exception as e:
+        print("font download failed:", e)
+if not os.path.exists(F_BIG):
+    F_BIG = F_SANS
+
+def font(path, size):
+    try: return ImageFont.truetype(path, size)
+    except Exception: return ImageFont.truetype(F_SANS, size)
 
 
 # ---------------------------------------------------------------- research + script
@@ -23,7 +42,7 @@ def get_trends():
         out += TrendReq(hl="en-IN", tz=330).trending_searches(pn="india")[0].tolist()[:20]
     except Exception as e:
         print("google trends failed:", e)
-    yt = os.getenv("YOUTUBE_API_KEY")          # optional: trending videos/shorts in India
+    yt = os.getenv("YOUTUBE_API_KEY")
     if yt:
         try:
             r = requests.get("https://www.googleapis.com/youtube/v3/videos", timeout=30, params={
@@ -35,7 +54,6 @@ def get_trends():
     return out
 
 def gemini_text(prompt):
-    """Free Google Gemini API. Auto-picks an available Flash model, tries several if one fails."""
     key = os.environ["GEMINI_API_KEY"]
     base = "https://generativelanguage.googleapis.com/v1beta"
     names = []
@@ -64,16 +82,23 @@ def gemini_text(prompt):
 def write_scripts(trends, n=5):
     prompt = f"""Aaj ki date {datetime.date.today()}. Trending in India right now (Google Trends + YouTube): {trends}.
 Page niche: {NICHE}.
-Choose the {n} most VIRAL-potential, different topics that fit the niche (use a trend where it fits, otherwise a proven evergreen viral idea).
-For each, write ONE original Instagram Reel script (25-35 sec). Rules:
-- First line = a shocking / curiosity hook that stops the scroll (a question, a surprising fact, or a bold claim you can back up).
-- Short punchy lines, a twist or surprising fact in the middle, last line = a CTA (follow / save / comment).
-- Every reel must feel different from the others.
+Choose the {n} most VIRAL-potential, different topics for this niche (use a trend where it fits, otherwise a proven evergreen curiosity topic).
+For each, write ONE Instagram Reel explainer script (30-40 sec) told as an animated infographic story.
+Rules:
+- 8 to 10 lines. First line = scroll-stopping hook (shocking fact or question). Last line = CTA (follow / save / comment).
+- Short punchy Hinglish lines. Build a mini story: surprising fact, a comparison, a number, a twist.
+- FACTS: use only widely known, verifiable facts and rounded numbers. Never invent statistics, no investment/trading advice, no income promises.
+- Every line has a "card" that is shown on screen. Use at least 4 different card types in each reel.
+Card types (use exactly these keys):
+ {{"type":"title","text":"max 6 words","small":"tiny label e.g. year/category (optional)"}}
+ {{"type":"stat","big":"one number with unit, e.g. 8,133 t or 40% or ₹90","small":"short label"}}
+ {{"type":"bars","title":"short title","items":[["label",number],["label",number]]}}   (2-4 items, numbers only)
+ {{"type":"tag","top":"$1","bottom":"₹90"}}   (price / exchange / before-after)
+ {{"type":"versus","title":"optional","left":["label","value"],"right":["label","value"]}}
+ {{"type":"list","title":"short title","items":["item","item","item"]}}   (2-4 items, max 4 words each)
 Return ONLY a JSON array of {n} objects:
-{{"topic":"short topic","search_query":"2-3 english words for stock video",
- "lines":[{{"sub":"short Hinglish line in Roman script (max 8 words)","voice":"same line in Devanagari Hindi for TTS","visual":"English image prompt (max 15 words) describing one striking cinematic image for this line, no text, no real people"}}],
- "caption":"Hinglish caption","hashtags":"10 hashtags"}}
-8-10 lines each. Casual Hinglish. Do not make false claims or fake income promises."""
+{{"topic":"short topic","lines":[{{"sub":"Hinglish line in Roman script (max 9 words)","voice":"same line in Devanagari Hindi for TTS","card":{{...}}}}],
+ "caption":"Hinglish caption with a hook","hashtags":"10 hashtags"}}"""
     if os.getenv("GEMINI_API_KEY"):
         txt = gemini_text(prompt)
     else:
@@ -86,146 +111,178 @@ async def tts(text, path):
     await edge_tts.Communicate(text, VOICE, rate="+8%").save(path)
 
 
-# ---------------------------------------------------------------- visuals
-def pixabay_clips(query, n):
-    key = os.environ["PIXABAY_API_KEY"]
-    hits = []
-    for q in (query, "lifestyle"):
-        r = requests.get("https://pixabay.com/api/videos/", timeout=30,
-            params={"key": key, "q": q, "per_page": 30, "safesearch": "true"}).json()
-        hits = r.get("hits", [])
-        if hits: break
-    def best(v):
-        vs = v["videos"]
-        return vs.get("large") if vs.get("large", {}).get("url") else (vs.get("medium") or vs.get("small"))
-    portrait = [v for v in hits if best(v)["height"] > best(v)["width"]]
-    pool = portrait if len(portrait) >= 3 else hits
-    paths = []
-    for i, v in enumerate(random.sample(pool, min(n, len(pool)))):
-        p = f"{OUT}/stock_{query.replace(' ','_')}_{i}.mp4"
-        open(p, "wb").write(requests.get(best(v)["url"], timeout=120).content)
-        paths.append(p)
-    return paths
+# ---------------------------------------------------------------- motion-graphic cards
+def ease(p): p = min(max(p, 0), 1); return 1 - (1 - p) ** 3
+def fade(c, a): return tuple(int(v * a + DARK[k] * (1 - a)) for k, v in enumerate(c))
 
-def pexels_clips(query, n):
-    if os.getenv("PIXABAY_API_KEY"):
-        return pixabay_clips(query, n)
-    if not os.getenv("PEXELS_API_KEY"):
-        return []          # no stock-video key -> AI images / animated background
-    r = requests.get("https://api.pexels.com/videos/search", timeout=30,
-        headers={"Authorization": os.environ["PEXELS_API_KEY"]},
-        params={"query": query, "orientation": "portrait", "per_page": 15}).json()
-    paths = []
-    for i, v in enumerate(random.sample(r["videos"], min(n, len(r["videos"])))):
-        files = [f for f in v["video_files"] if f["height"] > f["width"] and f["width"] <= 1080] or v["video_files"]
-        f = max(files, key=lambda x: x["width"])
-        p = f"{OUT}/stock_{query.replace(' ','_')}_{i}.mp4"
-        open(p, "wb").write(requests.get(f["link"], timeout=120).content)
-        paths.append(p)
-    return paths
+_BG = None
+def bg():
+    global _BG
+    if _BG is None:
+        yy, xx = np.mgrid[0:H, 0:W]
+        r = np.sqrt(((xx - W / 2) / (W * 0.8)) ** 2 + ((yy - H * 0.42) / (H * 0.55)) ** 2)
+        v = np.clip(1 - r, 0, 1) ** 1.4
+        base = np.array(DARK, float); glow = np.array([46, 44, 40], float)
+        _BG = (base + (glow - base) * v[..., None]).astype("uint8")
+    return _BG
 
-def ai_image(prompt, path, seed):
-    """Free AI image (no API key). Returns True if an image was saved."""
-    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt) +
-           f"?width=1080&height=1920&nologo=true&seed={seed}")
-    for _ in range(2):
-        try:
-            r = requests.get(url, timeout=120)
-            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image") and len(r.content) > 20000:
-                open(path, "wb").write(r.content)
-                return True
-            print("image http", r.status_code, len(r.content))
-        except Exception as e:
-            print("image failed:", e)
-        time.sleep(4)
-    return False
+def new_img(): return Image.fromarray(bg().copy())
 
-def kb_clip(path, d, i):
-    """Ken Burns: slow zoom + drift over a still image, so it feels like video."""
-    img = Image.open(path).convert("RGB")
-    r = W / H
-    if img.width / img.height > r:
-        nw = int(img.height * r); x = (img.width - nw) // 2
-        img = img.crop((x, 0, x + nw, img.height))
+def ctext(d, text, f, y, fill, spacing=0):
+    w = d.textlength(text, font=f) + spacing * max(len(text) - 1, 0)
+    x = (W - w) / 2
+    if spacing:
+        for ch in text:
+            d.text((x, y), ch, font=f, fill=fill); x += d.textlength(ch, font=f) + spacing
     else:
-        nh = int(img.width / r); y = (img.height - nh) // 2
-        img = img.crop((0, y, img.width, y + nh))
-    BW, BH = int(W * 1.3), int(H * 1.3)
-    img = img.resize((BW, BH), Image.LANCZOS)
-    zin = (i % 2 == 0); dx = random.choice([-1, 1]); dy = random.choice([-1, 1])
+        d.text((x, y), text, font=f, fill=fill)
+
+def wrap_px(d, text, f, maxw):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if d.textlength(t, font=f) <= maxw or not cur: cur = t
+        else: lines.append(cur); cur = w
+    if cur: lines.append(cur)
+    return lines
+
+def parse_num(s):
+    m = re.search(r"\d[\d,]*\.?\d*", str(s))
+    if not m: return None
+    try: return m.start(), m.end(), float(m.group().replace(",", "")), ("." in m.group())
+    except ValueError: return None
+
+def card_title(c, d):
+    text = str(c.get("text", ""))[:60].upper(); small = str(c.get("small", ""))[:40].upper()
+    fb = font(F_BIG, 150); fs = font(F_SANS, 40); dm = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    lines = wrap_px(dm, text, fb, 900); lh = 175; y0 = 860 - lh * len(lines) / 2
     def frame(t):
-        p = min(max(t / d, 0), 1) if d else 0
-        q = 1.3 + 0.28 * (p if zin else 1 - p)
-        ww, wh = BW / q, BH / q
-        cx = BW / 2 + dx * (p - 0.5) * 0.05 * BW
-        cy = BH / 2 + dy * (p - 0.5) * 0.05 * BH
-        x0 = min(max(cx - ww / 2, 0), BW - ww); y0 = min(max(cy - wh / 2, 0), BH - wh)
-        return np.array(img.crop((int(x0), int(y0), int(x0 + ww), int(y0 + wh))).resize((W, H), Image.BILINEAR))
+        im = new_img(); dr = ImageDraw.Draw(im)
+        if small: ctext(dr, small, fs, y0 - 110, fade(GOLD, ease(t / 0.5)), spacing=6)
+        for k, ln in enumerate(lines):
+            a = ease((t - 0.18 * k) / 0.5); yy = y0 + k * lh + (1 - a) * 60
+            ctext(dr, ln, fb, yy, fade(CREAM if k else GOLD, a))
+        bw = 420 * ease((t - 0.2 * len(lines)) / 0.7)
+        dr.rectangle((W / 2 - bw / 2, y0 + lh * len(lines) + 30, W / 2 + bw / 2, y0 + lh * len(lines) + 37), fill=GOLD)
+        return np.array(im)
     return VideoClip(frame, duration=d)
 
-if re.search(r"dark|horror|mystery|creepy|crime|haunt|ghost|story", NICHE, re.I):
-    PALETTES = [((10, 10, 30), (90, 0, 45)), ((0, 0, 0), (40, 40, 80)),
-                ((25, 0, 35), (120, 10, 70)), ((5, 20, 30), (10, 90, 100))]
-else:
-    PALETTES = [((255, 94, 98), (255, 195, 113)), ((67, 206, 162), (24, 90, 157)),
-                ((142, 45, 226), (74, 0, 224)), ((17, 153, 142), (56, 239, 125)),
-                ((252, 70, 107), (63, 94, 251)), ((247, 151, 30), (255, 210, 0))]
-
-def anim_bg(d, pal, seed):
-    """Fallback with no images: moving gradient + floating glowing dots."""
-    rnd = random.Random(seed); w, h = W // 4, H // 4
-    c1, c2 = np.array(pal[0], float), np.array(pal[1], float)
-    parts = [(rnd.random(), rnd.random(), rnd.uniform(5, 26), rnd.uniform(0.02, 0.09), rnd.random() * 6.28)
-             for _ in range(22)]
-    yy = np.linspace(0, 1, h)[:, None]
+def card_stat(c, d):
+    big = str(c.get("big", "")); small = str(c.get("small", ""))[:60]
+    pf = parse_num(big); fb = font(F_BIG, 270 if len(big) < 8 else (200 if len(big) < 11 else 150)); fs = font(F_SANS, 40)
     def frame(t):
-        k = np.clip(yy * 0.7 + (0.5 + 0.5 * np.sin(t * 0.8 + yy * 3)) * 0.3, 0, 1)
-        arr = np.broadcast_to(c1 * (1 - k[..., None]) + c2 * k[..., None], (h, w, 3)).astype("uint8")
-        im = Image.fromarray(arr).convert("RGBA")
-        ov = Image.new("RGBA", (w, h), (0, 0, 0, 0)); dr = ImageDraw.Draw(ov)
-        for x, y, rad, sp, ph in parts:
-            cx = (x * w + 14 * math.sin(t * 0.9 + ph)) % w
-            cy = h - ((y + sp * t) % 1.0) * h
-            dr.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(255, 255, 255, 45))
-        return np.array(Image.alpha_composite(im, ov).convert("RGB").resize((W, H), Image.BILINEAR))
+        p = ease(t / min(d * 0.55, 1.4)); a = ease(t / 0.5); txt = big
+        if pf:
+            s, e, v, dec = pf; cur = v * p
+            txt = big[:s] + (f"{cur:,.1f}" if dec else f"{int(round(cur)):,}") + big[e:]
+        im = new_img(); dr = ImageDraw.Draw(im); y = 760 + (1 - ease(t / 0.6)) * 70
+        ctext(dr, txt, fb, y, fade(GOLD, a))
+        bw = 520 * ease((t - 0.2) / 0.8)
+        dr.rectangle((W / 2 - bw / 2, y + 340, W / 2 + bw / 2, y + 348), fill=GOLD)
+        ctext(dr, small.upper(), fs, y + 385, fade(CREAM, ease((t - 0.4) / 0.6)), spacing=4)
+        return np.array(im)
     return VideoClip(frame, duration=d)
+
+def card_bars(c, d):
+    items = [(str(a)[:14], float(b)) for a, b in c.get("items", [])][:4]
+    if len(items) < 2: raise ValueError("bars needs 2+ items")
+    title = str(c.get("title", ""))[:40]
+    fb = font(F_BIG, 90); fl = font(F_SANS, 34); ft = font(F_SANS, 40)
+    mx = max(v for _, v in items) or 1; n = len(items)
+    bw = 230 if n <= 3 else 180; gap = 110 if n <= 3 else 60
+    x0 = (W - (n * bw + (n - 1) * gap)) / 2; base = 1300; maxh = 640
+    def frame(t):
+        im = new_img(); dr = ImageDraw.Draw(im)
+        ctext(dr, title.upper(), ft, 380, CREAM, spacing=4)
+        for k, (lab, v) in enumerate(items):
+            p = ease((t - 0.15 * k) / 1.1); h = max(maxh * (v / mx) * p, 4); x = x0 + k * (bw + gap)
+            dr.rounded_rectangle((x, base - h, x + bw, base), radius=14, fill=GOLD if k == n - 1 else (70, 68, 64))
+            s = f"{v:,.0f}" if v >= 10 else f"{v:g}"
+            w = dr.textlength(s, font=fb); dr.text((x + (bw - w) / 2, base - h - 110), s, font=fb, fill=CREAM)
+            w = dr.textlength(lab.upper(), font=fl); dr.text((x + (bw - w) / 2, base + 30), lab.upper(), font=fl, fill=MUTED)
+        dr.rectangle((x0 - 40, base, x0 + n * bw + (n - 1) * gap + 40, base + 5), fill=(90, 86, 78))
+        return np.array(im)
+    return VideoClip(frame, duration=d)
+
+def card_tag(c, d):
+    top = str(c.get("top", ""))[:10]; bottom = str(c.get("bottom", ""))[:10]
+    ft = font(F_BIG, 150); fb = font(F_BIG, 190)
+    def frame(t):
+        tag = Image.new("RGBA", (560, 760), (0, 0, 0, 0)); g = ImageDraw.Draw(tag)
+        g.polygon([(280, 0), (540, 160), (540, 740), (20, 740), (20, 160)], fill=(26, 24, 22, 255), outline=GOLD, width=6)
+        g.ellipse((256, 130, 304, 178), outline=GOLD, width=6)
+        w = g.textlength(top, font=ft); g.text((280 - w / 2, 250), top, font=ft, fill=CREAM)
+        g.line((90, 480, 470, 480), fill=GOLD, width=4)
+        w = g.textlength(bottom, font=fb); g.text((280 - w / 2, 510), bottom, font=fb, fill=GOLD)
+        ang = 14 * math.exp(-1.6 * t) * math.cos(6 * t)
+        rot = tag.rotate(ang, resample=Image.BICUBIC, center=(280, 0))
+        im = new_img().convert("RGBA"); im.alpha_composite(rot, (260, int(380 + (1 - ease(t / 0.5)) * -300)))
+        return np.array(im.convert("RGB"))
+    return VideoClip(frame, duration=d)
+
+def card_versus(c, d):
+    L = [str(x)[:16] for x in c.get("left", ["", ""])][:2]; R = [str(x)[:16] for x in c.get("right", ["", ""])][:2]
+    title = str(c.get("title", ""))[:40]; fb = font(F_BIG, 130); fl = font(F_SANS, 36); fv = font(F_BIG, 90)
+    def frame(t):
+        im = new_img(); dr = ImageDraw.Draw(im)
+        if title: ctext(dr, title.upper(), font(F_SANS, 40), 420, CREAM, spacing=4)
+        for k, (lab, val, cx, col) in enumerate([(L[0], L[1], W * 0.27, CREAM), (R[0], R[1], W * 0.73, GOLD)]):
+            a = ease((t - 0.25 * k) / 0.6); y = 800 + (1 - a) * 60
+            f = fb if len(val) <= 6 else fv
+            w = dr.textlength(val, font=f); dr.text((cx - w / 2, y), val, font=f, fill=fade(col, a))
+            w = dr.textlength(lab.upper(), font=fl); dr.text((cx - w / 2, y + 190), lab.upper(), font=fl, fill=fade(MUTED, a))
+        a = ease((t - 0.5) / 0.4); r = 62 * a
+        dr.ellipse((W / 2 - r, 900 - r, W / 2 + r, 900 + r), outline=GOLD, width=5)
+        if a > 0.6:
+            w = dr.textlength("VS", font=fl); dr.text((W / 2 - w / 2, 880), "VS", font=fl, fill=GOLD)
+        return np.array(im)
+    return VideoClip(frame, duration=d)
+
+def card_list(c, d):
+    items = [str(x)[:34] for x in c.get("items", [])][:4]
+    if not items: raise ValueError("list needs items")
+    title = str(c.get("title", ""))[:40]; ft = font(F_BIG, 100); fi = font(F_SANS, 54)
+    dm = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    def frame(t):
+        im = new_img(); dr = ImageDraw.Draw(im)
+        ctext(dr, title.upper(), ft, 560, GOLD)
+        dr.rectangle((W / 2 - 160, 690, W / 2 + 160, 696), fill=GOLD)
+        for k, it in enumerate(items):
+            a = ease((t - 0.35 - 0.45 * k) / 0.5); y = 790 + k * 150 + (1 - a) * 40
+            dr.rounded_rectangle((130, y + 12, 160, y + 42), radius=6, fill=fade(GOLD, a))
+            dr.text((200, y), it.upper(), font=fi, fill=fade(CREAM, a))
+        return np.array(im)
+    return VideoClip(frame, duration=d)
+
+CARDS = {"title": card_title, "stat": card_stat, "bars": card_bars, "tag": card_tag,
+         "versus": card_versus, "list": card_list}
+
+def make_card(spec, d, fallback_text):
+    try:
+        return CARDS[str(spec.get("type", "")).lower()](spec, d)
+    except Exception as e:
+        print("card fallback:", e)
+        return card_title({"text": fallback_text}, d)
 
 _VIG = None
-def vignette(d):
-    """Dark top/bottom so subtitles stay readable on any picture."""
-    global _VIG
-    if _VIG is None:
-        y = np.linspace(0, 1, H)[:, None]
-        a = 0.25 + 0.45 * np.maximum(np.abs(y - 0.5) * 2, 0) ** 2
-        rgba = np.zeros((H, W, 4), "uint8"); rgba[..., 3] = np.broadcast_to(a * 255, (H, W)).astype("uint8")
-        _VIG = rgba
-    return ImageClip(_VIG).set_duration(d)
-
-def sub_clip(text, dur, y_pos=1150, hook=False):
-    size = 88 if hook else 74
-    font = ImageFont.truetype(FONT, size)
-    lines = textwrap.wrap(text.upper(), 16 if hook else 18)
-    lh = size + 22
-    img = Image.new("RGBA", (W, lh * len(lines) + 70), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img); y = 20
+def sub_clip(text, dur, y_pos=1500):
+    f = font(F_SANS, 62)
+    lines = textwrap.wrap(text.upper(), 22); lh = 96
+    img = Image.new("RGBA", (W, lh * len(lines) + 40), (0, 0, 0, 0)); d = ImageDraw.Draw(img); y = 10
     for ln in lines:
-        w = d.textlength(ln, font=font)
-        d.rounded_rectangle(((W - w) / 2 - 28, y - 6, (W + w) / 2 + 28, y + size + 12), radius=22, fill=(0, 0, 0, 150))
-        d.text(((W - w) / 2, y), ln, font=font, fill=(255, 221, 0) if hook else "white",
-               stroke_width=3, stroke_fill="black")
+        w = d.textlength(ln, font=f)
+        d.rounded_rectangle(((W - w) / 2 - 26, y - 2, (W + w) / 2 + 26, y + 76), radius=20, fill=(0, 0, 0, 170))
+        d.text(((W - w) / 2, y), ln, font=f, fill="white")
         y += lh
     return ImageClip(np.array(img)).set_duration(dur).set_position(("center", y_pos))
 
 def ambient(total):
-    """Soft background music made in code (no files, no copyright)."""
     notes = [(110.0, 130.81, 164.81), (98.0, 123.47, 146.83), (87.31, 110.0, 130.81), (98.0, 123.47, 146.83)]
     def mf(t):
-        t = np.atleast_1d(t).astype(float)
-        idx = (t // 6).astype(int) % len(notes)
+        t = np.atleast_1d(t).astype(float); idx = (t // 6).astype(int) % len(notes)
         sig = np.zeros_like(t)
         for k in range(3):
-            f = np.array([notes[i][k] for i in idx])
-            sig += np.sin(2 * np.pi * f * t)
+            sig += np.sin(2 * np.pi * np.array([notes[i][k] for i in idx]) * t)
         env = 0.5 - 0.5 * np.cos(2 * np.pi * t / 6)
         sig = sig / 3 * env * 0.07
         return np.stack([sig, sig], axis=1)
@@ -235,49 +292,30 @@ def ambient(total):
 # ---------------------------------------------------------------- build
 def build(script, tag):
     lines = script["lines"]
-    stock = []
-    try:
-        stock = pexels_clips(script["search_query"], 5)
-    except Exception as e:
-        print("stock failed:", e)
-    imgs = []
-    if not stock and os.getenv("AI_IMAGES", "1") == "1":
-        nimg = min(5, len(lines))
-        for j in range(nimg):
-            first = lines[j * len(lines) // nimg]
-            prompt = (first.get("visual") or script["topic"]) + \
-                     ", cinematic, dramatic lighting, vertical photo, highly detailed, no text"
-            p = f"{OUT}/{tag}_img{j}.jpg"
-            if ai_image(prompt, p, random.randint(1, 99999)): imgs.append(p)
-            time.sleep(1.5)
-    print(f"[{tag}] visuals: stock={len(stock)} ai_images={len(imgs)}")
-    pal = random.Random(tag).choice(PALETTES)
     segs = []
     for i, ln in enumerate(lines):
         mp3 = f"{OUT}/{tag}_v{i}.mp3"; asyncio.run(tts(ln["voice"], mp3))
-        a = AudioFileClip(mp3); d = a.duration + 0.15
-        if stock:
-            c = VideoFileClip(stock[i % len(stock)]).without_audio()
-            c = c.resize(max(W / c.w, H / c.h))
-            c = c.crop(x_center=c.w / 2, y_center=c.h / 2, width=W, height=H).fx(vfx.loop, duration=d)
-        elif imgs:
-            c = kb_clip(imgs[min(i * len(imgs) // len(lines), len(imgs) - 1)], d, i)
-        else:
-            c = anim_bg(d, pal, i)
-        layers = [c, vignette(d), sub_clip(ln["sub"], d, 1050 if i else 900, hook=(i == 0))]
-        segs.append(CompositeVideoClip(layers, size=(W, H)).set_duration(d).set_audio(a))
+        a = AudioFileClip(mp3); d = a.duration + 0.25
+        spec = ln.get("card") or {}
+        card = make_card(spec, d, ln.get("sub", ""))
+        layers = [card]
+        if str(spec.get("type", "")).lower() != "title":
+            layers.append(sub_clip(ln["sub"], d))
+        seg = CompositeVideoClip(layers, size=(W, H)).set_duration(d)
+        seg = seg.fx(vfx.fadein, 0.1).fx(vfx.fadeout, 0.1).set_audio(a)
+        segs.append(seg)
     final = concatenate_videoclips(segs, method="compose")
-    voice = final.audio
-    total = final.duration
+    voice = final.audio; total = final.duration
     def bar(t):
-        f = np.zeros((16, W, 3), "uint8"); f[:, :int(W * min(t / total, 1))] = (255, 221, 0)
+        f = np.zeros((16, W, 3), "uint8"); f[:, :int(W * min(t / total, 1))] = GOLD
         return f
-    bar_clip = VideoClip(bar, duration=total).set_position((0, 70))
-    final = CompositeVideoClip([final, bar_clip], size=(W, H)).set_duration(total)
+    final = CompositeVideoClip([final, VideoClip(bar, duration=total).set_position((0, 70))],
+                               size=(W, H)).set_duration(total)
     final = final.set_audio(CompositeAudioClip([voice, ambient(total)]))
     path = f"{OUT}/reel_{tag}.mp4"
-    final.write_videofile(path, fps=30, codec="libx264", audio_codec="aac", audio_fps=44100,
-                          bitrate="3500k", preset="veryfast", logger=None)
+    final.write_videofile(path, fps=FPS, codec="libx264", audio_codec="aac", audio_fps=44100,
+                          audio_bitrate="128k", bitrate="3500k", preset="veryfast",
+                          ffmpeg_params=["-movflags", "+faststart", "-pix_fmt", "yuv420p"], logger=None)
     return path
 
 def host_public(path):
