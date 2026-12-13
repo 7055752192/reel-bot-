@@ -26,7 +26,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NICHE: "dark stories: creepy facts, unsolved mysteries, haunted places, true crime in India and the world"
+          NICHE: "money and economy explainers: rupee, dollar, gold, oil, inflation, banking, saving and investing basics"
       - run: |
           git config user.name bot && git config user.email bot@users.noreply.github.com
           git add pending.json && git commit -m "pending reels" || true
