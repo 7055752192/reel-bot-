@@ -33,7 +33,7 @@ jobs:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
         run: python publish.py
 
-            - name: Save pending.json and state.json
+      - name: Save pending.json and state.json
         run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
