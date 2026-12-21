@@ -8,8 +8,10 @@ G = os.getenv("IG_API_BASE", "https://graph.facebook.com/v21.0")
 AUTO = os.getenv("AUTO_POST", "1") == "1"   # 0 kar do to sirf Approve button se post hogi
 POSTS_PER_DAY = 4
 GAP = 24 * 3600 // POSTS_PER_DAY             # 4 reels roz = har 6 ghante mein 1
+
 load = lambda p, d: json.load(open(p)) if os.path.exists(p) else d
-pending, state = load("pending.json", {}), load("state.json", {"offset": 0})
+pending = load("pending.json", {})
+state = load("state.json", {"offset": 0})
 
 
 def say(t):
@@ -20,9 +22,12 @@ def say(t):
 
 
 def already_posted(caption):
+    """Duplicate se bachne ke liye pre-check. Error par False return karta hai."""
     try:
-        r = requests.get(f"{G}/{IG_ID}/media", params={"fields": "caption", "limit": 5,
+        r = requests.get(f"{G}/{IG_ID}/media", params={"fields": "caption", "limit": 25,
             "access_token": IG_TOKEN}, timeout=60).json()
+        if "error" in r:
+            return False
         return any((m.get("caption") or "").startswith(caption[:40]) for m in r.get("data", []))
     except Exception:
         return False
@@ -37,6 +42,7 @@ def container_status(cid):
 
 
 def post_instagram(url, caption):
+    """Post karta hai aur Instagram media ID return karta hai. Fail par exception deta hai."""
     # 1) container banao
     r = requests.post(f"{G}/{IG_ID}/media", data={"media_type": "REELS", "video_url": url,
         "caption": caption, "access_token": IG_TOKEN}, timeout=60).json()
@@ -56,27 +62,31 @@ def post_instagram(url, caption):
     else:
         raise RuntimeError("IG processing timeout: " + str(st)[:300])
 
-    # 3) publish (4 koshish)
-    time.sleep(30)   # FINISHED ke baad thoda ruko
+    # 3) publish (4 koshish). Sirf real media id ko success maana jaata hai.
+    time.sleep(30)
     last = None
-    for attempt in range(4):
+    for _ in range(4):
         p = requests.post(f"{G}/{IG_ID}/media_publish",
             data={"creation_id": cid, "access_token": IG_TOKEN}, timeout=60).json()
         if "id" in p:
-            return p
+            return p["id"]
         last = p
         time.sleep(45)
-        if already_posted(caption):   # error aaya par reel live ho chuki
-            return {"id": "already-live"}
-    raise RuntimeError(f"publish fail: {str(last)[:250]} | video: {url} | container: {container_status(cid)}")
+    raise RuntimeError(f"publish fail: {str(last)[:250]} | video: {url} | "
+                       f"container: {str(container_status(cid))[:200]}")
 
 
 def do_post(rid, item):
     try:
-        post_instagram(item["url"], item["caption"])
+        if already_posted(item["caption"]):
+            item["status"] = "posted"
+            say(f"ℹ️ Ye reel pehle se Instagram par hai, skip ki ({rid})")
+            return
+        media_id = post_instagram(item["url"], item["caption"])
         item["status"] = "posted"
+        item["media_id"] = media_id
         state["last_post"] = time.time()
-        say(f"✅ Instagram par post ho gayi ({rid})")
+        say(f"✅ Instagram par post ho gayi ({rid}) | media id: {media_id}")
     except Exception as e:
         item["tries"] = item.get("tries", 0) + 1
         if item["tries"] >= 3:
@@ -90,7 +100,10 @@ for u in requests.get(f"{API}/getUpdates", params={"offset": state["offset"]}, t
     cb = u.get("callback_query")
     if not cb or cb["from"]["id"] != CHAT:
         continue
-    act, rid = cb["data"].split(":")
+    try:
+        act, rid = cb["data"].split(":")
+    except ValueError:
+        continue
     item = pending.get(rid)
     requests.post(f"{API}/answerCallbackQuery", data={"callback_query_id": cb["id"]}, timeout=30)
     if not item or item["status"] != "pending":
